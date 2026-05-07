@@ -144,8 +144,7 @@ article30/
 │   └── Dockerfile               # multi-stage (dev + prod targets)
 ├── frontend/                    # Next.js app, port 3000, App Router (workspace)
 │   └── Dockerfile               # multi-stage (dev + prod targets)
-├── scripts/
-│   └── loadtest.js              # k6 backend capacity test
+| capacity test
 ├── dev/
 │   └── compose.yml              # dev overlay (mailpit + dev overrides)
 ├── .github/                     # workflows, dependabot.yml, issue templates
