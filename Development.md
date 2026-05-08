@@ -1,5 +1,7 @@
 # Local Development
 
+For production deployment (GHCR pull or build-from-source), see [Production](Production).
+
 The 6 commands in the README are the canonical setup. Below is the same flow, with each step annotated.
 
 ## Step-by-step
@@ -20,10 +22,10 @@ cp .env.dev.example .env.dev
 ln -s ../.env.dev backend/.env
 ```
 
-NestJS and Prisma both look for `.env` in their own working directory. `pnpm --filter backend exec prisma migrate deploy` runs with cwd = `backend/`, so it needs `backend/.env`. The symlink keeps a single source of truth at the repo root.
+NestJS and Prisma both look for `.env` in their own working directory. `pnpm db:migrate` (which delegates to `prisma migrate dev` inside `backend/`) runs with cwd = `backend/`, so it needs `backend/.env`. The symlink keeps a single source of truth at the repo root.
 
 ```bash
-docker compose -f docker-compose.yml -f dev/compose.yml --env-file .env.dev up -d postgres redis rustfs mailpit
+docker compose -f docker-compose.yml -f build/dev.compose.yml --env-file .env.dev up -d postgres redis rustfs mailpit
 ```
 
 Brings up the four datastore/dev-tool containers in the background:
@@ -60,19 +62,19 @@ Starts the backend (NestJS, port 3001) and frontend (Next.js, port 3000) in para
 `Ctrl+C` on `pnpm dev` stops the host-side dev servers but **leaves the docker datastores running**. To stop everything:
 
 ```bash
-docker compose -f docker-compose.yml -f dev/compose.yml --env-file .env.dev stop
+docker compose -f docker-compose.yml -f build/dev.compose.yml --env-file .env.dev stop
 ```
 
 Or to stop AND remove containers (volumes preserved - DB data and uploaded objects survive):
 
 ```bash
-docker compose -f docker-compose.yml -f dev/compose.yml --env-file .env.dev down
+docker compose -f docker-compose.yml -f build/dev.compose.yml --env-file .env.dev down
 ```
 
 To wipe volumes too (full reset; you'll need to re-run migrations + seed afterwards):
 
 ```bash
-docker compose -f docker-compose.yml -f dev/compose.yml --env-file .env.dev down -v
+docker compose -f docker-compose.yml -f build/dev.compose.yml --env-file .env.dev down -v
 ```
 
 ## Common issues
@@ -80,7 +82,8 @@ docker compose -f docker-compose.yml -f dev/compose.yml --env-file .env.dev down
 **`EADDRINUSE` on port 3000 or 3001 after a crashed run:**
 
 ```bash
-lsof -ti :3000 :3001 | xargs -r kill -9
+lsof -ti tcp:3000 | xargs -r kill -9
+lsof -ti tcp:3001 | xargs -r kill -9
 ```
 
 **Production build instead of watch mode:** swap `pnpm dev` for `pnpm dev:prod`.
@@ -92,15 +95,15 @@ lsof -ti :3000 :3001 | xargs -r kill -9
 If you prefer to run everything in containers - for example, you don't have Node/pnpm installed locally, or you want to reproduce a container-only issue with hot reload - overlay the dev compose file. Export the compose-file pair once so you don't have to repeat the `-f` / `--env-file` flags on every command:
 
 ```bash
-export COMPOSE_FILE='docker-compose.yml:dev/compose.yml'
+export COMPOSE_FILE='docker-compose.yml:build/dev.compose.yml'
 export COMPOSE_ENV_FILES='.env.dev'
 
 docker compose up --build
 ```
 
-`dev/compose.yml` adds MailPit, switches the `backend` and `frontend` Dockerfiles to their `dev` target, mounts source dirs for hot reload, and clobbers the env values that must differ from prod (`NODE_ENV=development`, `COOKIE_SECURE=false`, `SMTP_HOST=mailpit`, etc.).
+`build/dev.compose.yml` adds MailPit, switches the `backend` and `frontend` Dockerfiles to their `dev` target, mounts source dirs for hot reload, and clobbers the env values that must differ from prod (`NODE_ENV=development`, `COOKIE_SECURE=false`, `SMTP_HOST=mailpit`, etc.).
 
-First-time setup (the dev container runs `pnpm dev`, not `prisma migrate deploy && db seed`, so you have to apply migrations and seed yourself):
+First-time setup (the dev container runs `pnpm dev`, not the prod CMD, so you apply migrations and seed yourself):
 
 ```bash
 docker compose exec backend npx prisma migrate deploy
@@ -144,12 +147,12 @@ article30/
 │   └── Dockerfile               # multi-stage (dev + prod targets)
 ├── frontend/                    # Next.js app, port 3000, App Router (workspace)
 │   └── Dockerfile               # multi-stage (dev + prod targets)
-| capacity test
-├── dev/
-│   └── compose.yml              # dev overlay (mailpit + dev overrides)
+├── build/                       # compose overlays for local builds
+│   ├── dev.compose.yml          # dev overlay (mailpit, dev Dockerfile target, hot reload)
+│   └── prod.compose.yml         # build-from-source prod overlay
 ├── .github/                     # workflows, dependabot.yml, issue templates
 ├── .husky/                      # commit-msg (commitlint) + pre-commit hooks
-├── docker-compose.yml           # prod stack (plain `docker compose up`)
+├── docker-compose.yml           # prod stack (pulls images from GHCR)
 ├── .env.dev.example             # dev env template (cp to .env.dev, works as-is)
 ├── .env.prod.example            # prod env template (fill secrets manually)
 ├── pnpm-workspace.yaml          # pnpm workspaces config
