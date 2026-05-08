@@ -34,10 +34,11 @@ Required secrets to fill before first start:
 
 ```bash
 docker compose --env-file .env.prod up -d
-docker compose --env-file .env.prod exec backend pnpm seed   # first run only
+docker compose --env-file .env.prod --profile admin run --rm \
+  -e ALLOW_SEED=1 backend-tools seed   # first run only
 ```
 
-The first command pulls `ghcr.io/ipsec-dev/article30/backend:latest` and `.../frontend:latest`, starts Postgres / Redis / RustFS / backend / frontend, and applies any pending Prisma migrations on backend startup. The second command seeds reference data (GDPR recitals + articles in 5 languages, default RSS feeds, the default Organization row). The seed is idempotent - re-running it is safe but unnecessary; the prod backend CMD intentionally does not run it on every start.
+The first command pulls `ghcr.io/ipsec-dev/article30/backend:latest` and `.../frontend:latest`, starts Postgres / Redis / RustFS / backend / frontend, and applies any pending Prisma migrations on backend startup. The second command runs the seed via the version-pinned `backend-tools` image (see [Admin operations](#admin-operations)), populating reference data (GDPR recitals + articles in 5 languages, default RSS feeds, the default Organization row). The seed is idempotent by design - re-running it is safe but unnecessary; the prod backend CMD intentionally does not run it on every start. `ALLOW_SEED=1` is required in production as an explicit opt-in, since accidental re-seeding could overwrite manually-edited reference rows.
 
 | Service     | URL                     |
 | ----------- | ----------------------- |
@@ -71,7 +72,7 @@ docker compose --env-file .env.prod pull
 docker compose --env-file .env.prod up -d
 ```
 
-Backend startup applies any new Prisma migrations automatically. Seed is **not** re-run; if a release ships new reference data, the release notes will call out a one-off `docker compose --env-file .env.prod exec backend pnpm seed` step.
+Backend startup applies any new Prisma migrations automatically. Seed is **not** re-run; if a release ships new reference data, the release notes will call out a one-off `docker compose --env-file .env.prod --profile admin run --rm -e ALLOW_SEED=1 backend-tools seed` step. The `backend-tools` tag follows `ARTICLE30_VERSION` so admin scripts always match the running backend's prisma schema.
 
 To roll back, set `ARTICLE30_VERSION` to the previous tag, `pull`, and `up -d`. Migrations do not auto-revert; verify the previous schema is forward-compatible before downgrading.
 
@@ -81,10 +82,39 @@ Build the prod images locally instead of pulling from GHCR. Useful for testing a
 
 ```bash
 docker compose -f docker-compose.yml -f build/prod.compose.yml --env-file .env.prod up -d --build
-docker compose -f docker-compose.yml -f build/prod.compose.yml --env-file .env.prod exec backend pnpm seed   # first run only
+docker compose -f docker-compose.yml -f build/prod.compose.yml --env-file .env.prod \
+  --profile admin run --rm -e ALLOW_SEED=1 backend-tools seed   # first run only
 ```
 
 The overlay tags the local builds as `article30-{backend,frontend}:local` so they don't shadow the GHCR `:latest` tag in your local image cache.
+
+## Admin operations
+
+One-off backend scripts (seed, password reset, backfills) ship in a separate version-pinned image, `ghcr.io/ipsec-dev/article30/backend-tools`, published alongside `backend` / `frontend` on every release. The compose file defines a `backend-tools` service under `profiles: [admin]` so it never starts with `up -d`; you invoke it explicitly with `compose run`.
+
+```bash
+# Seed (first install or after a release that ships new reference data).
+docker compose --env-file .env.prod --profile admin run --rm \
+  -e ALLOW_SEED=1 backend-tools seed
+
+# Reset a user's password (token mode - prints a one-time URL).
+docker compose --env-file .env.prod --profile admin run --rm \
+  backend-tools password:reset --email admin@example.com
+
+# Reset directly (sets password, destroys all sessions for the user).
+docker compose --env-file .env.prod --profile admin run --rm \
+  backend-tools password:reset --email admin@example.com --password 'NewStrongPass12'
+
+# Any other backend package.json script works the same way.
+docker compose --env-file .env.prod --profile admin run --rm \
+  backend-tools <script-name> [args...]
+```
+
+`backend-tools` uses the same `.env.prod` and the same network as the running stack, so `DATABASE_URL` / `REDIS_URL` / S3 credentials all resolve identically to the live backend. The image carries `pnpm`, the generated Prisma client, the backend source, and devDeps - so anything in `backend/package.json`'s `scripts` block runs out of the box.
+
+**Why a separate image.** The runtime `backend` image is intentionally slim: prod-only `node_modules`, compiled `dist/`, no `pnpm` or `ts-node`. That keeps the production attack surface and image size small but means `docker compose exec backend pnpm seed` cannot work. `backend-tools` is the dual: same source/schema/version, full devDeps, only invoked deliberately.
+
+**`ALLOW_SEED=1`.** The seed script refuses to run when `NODE_ENV=production` unless `ALLOW_SEED=1` is explicitly set. This is a deliberate two-key launch: prevents accidental re-seeding when an operator copies a command from a Slack thread or runs against the wrong stack. The seed is itself idempotent (upserts keyed on stable business identifiers, no destructive ops), so a deliberate re-run is safe; the guard exists to make "deliberate" the only path.
 
 ## Hardening checklist
 
@@ -108,16 +138,20 @@ This section is the **fallback path when email isn't an option**: `SMTP_ENABLED=
 
 **Admin-issued reset by another admin:** A second admin signs in, opens `/users`, clicks **Reset password** next to the target user, and copies the one-time reset URL the dialog displays. The URL is valid for 60 minutes. The admin shares it out-of-band (chat, in person, sealed envelope). When the target user opens it, they pick a new password via the normal `/reset-password` page. This works regardless of SMTP state - the URL is always returned to the calling admin. **Requires at least one other admin** - admins cannot reset their own password via this endpoint.
 
-**CLI recovery (sole-admin scenario or no other admin available):** Run from the backend host with shell access:
+**CLI recovery (sole-admin scenario or no other admin available):** Run from the backend host with shell access. Production stacks invoke this through `backend-tools` (see [Admin operations](#admin-operations)); for a local checkout you can also call the script directly via pnpm:
 
 ```bash
-# Token mode - prints a reset URL. Works with SMTP on or off.
-pnpm --filter backend password:reset --email admin@example.com
+# Production stack (canonical) - runs against the running compose network.
+docker compose --env-file .env.prod --profile admin run --rm \
+  backend-tools password:reset --email admin@example.com
+docker compose --env-file .env.prod --profile admin run --rm \
+  backend-tools password:reset --email admin@example.com --password 'NewStrongPass12'
 
-# Direct mode - sets the password immediately and destroys all sessions for that user.
+# Local checkout (dev or build-from-source host) - same script, host-level pnpm.
+pnpm --filter backend password:reset --email admin@example.com
 pnpm --filter backend password:reset --email admin@example.com --password "NewStrongPass12"
 ```
 
-Direct mode validates against the same password policy as the signup form (12-128 characters, at least two of: lowercase, uppercase, digit, symbol) and requires `DATABASE_URL` + `REDIS_URL` to reach the running stack.
+Token mode prints a reset URL valid for 60 minutes; works with SMTP on or off. Direct mode sets the password immediately, destroys all sessions for that user, validates against the same password policy as the signup form (12-128 characters, at least two of: lowercase, uppercase, digit, symbol) and requires `DATABASE_URL` + `REDIS_URL` to reach the running stack (the compose form satisfies this automatically).
 
 **Resilience tip:** After initial bootstrap, invite a secondary admin from `/users` (Invite user, role: ADMIN) and store its credentials somewhere safe (password manager, sealed envelope). If the primary admin loses access, the secondary admin can reset them via `/users` without needing shell access to the server.
