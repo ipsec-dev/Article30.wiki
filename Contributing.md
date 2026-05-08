@@ -93,16 +93,6 @@ tags: X.Y.Z, X.Y, X, latest
 - Check the workflow run at `Actions > Release Please`. If the run failed, the logs say why.
 - If commits are using non-conventional prefixes (`Add X` instead of `feat: add X`), release-please ignores them. Land one new conventional commit on `main` to trigger the next run.
 
-**A change ships a new publishable artifact but no release fires.**
-
-- Symptom: a PR introduces a new Docker image (e.g., `backend-tools`), npm package, or other registry-bound artifact, but only uses `ci:`/`build:`/`chore:`/`docs:` commit types. release-please correctly determines no semver bump is warranted, so no release PR opens, so `release-publish.yml` never runs, so the new artifact never reaches GHCR/npm.
-- Fix: pair the bundle with at least one `feat:` (new product surface) or `fix:` commit. The honest classification is usually `feat(ops):` or `feat(release):` for new admin tooling / publishable artifacts. A trailing empty commit is acceptable when the artifact change itself was correctly typed `build:`:
-  ```bash
-  git commit --allow-empty -m "feat(ops): publish <artifact-name>"
-  git push
-  ```
-- Rule of thumb before opening a PR: if any merged change must reach a public registry to be useful, at least one commit in that PR needs `feat:`/`fix:`/`perf:`. The CI/build commits otherwise sit forever in `main` without release.
-
 **Workspace package versions drifted (`version-sync.spec.ts` fails).**
 
 - Run `git diff backend/package.json frontend/package.json shared/package.json package.json` to find the divergent file.
