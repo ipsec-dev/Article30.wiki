@@ -1,50 +1,100 @@
 # Production Deployment
 
-The reference deployment is Docker Compose, but exposing this app to untrusted networks requires additional hardening that the compose file alone does NOT provide.
+Article30 ships pre-built multi-arch (`linux/amd64` + `linux/arm64`) container images to GitHub Container Registry on every release. The reference deployment is Docker Compose pulling those images. Building from source is supported as an explicit overlay for forks, debugging, or environments without GHCR access.
 
-## Full Docker (production)
+Exposing this app to untrusted networks requires additional hardening that the compose file alone does NOT provide - see [Hardening checklist](#hardening-checklist) below.
 
-Plain `docker compose up` IS the prod stack - no override file auto-loads, no wrapper script needed. The dev overlay (`dev/compose.yml`) is opt-in.
+## Prerequisites
 
-1. Copy the prod env template and fill in secrets:
+- Docker Engine 24+ and Docker Compose v2 (`docker compose version` should report 2.x).
+- An SMTP relay if you want password-reset emails to send (otherwise set `SMTP_ENABLED=false` and admins issue resets via the CLI fallback - see [Recovering a forgotten password](#recovering-a-forgotten-password)).
+- The repo cloned locally (gives you `docker-compose.yml`, `.env.prod.example`, and the `build/` overlays).
 
-   ```bash
-   cp .env.prod.example .env.prod
-   # Edit .env.prod and set DB_PASSWORD, REDIS_PASSWORD, SESSION_SECRET,
-   # AUDIT_HMAC_SECRET, S3_*, SMTP_*, and the CORS_ORIGIN / FRONTEND_URL
-   # / NEXT_PUBLIC_API_URL placeholders.
-   ```
-
-2. Build and start the prod stack:
-
-   ```bash
-   docker compose --env-file .env.prod up -d --build
-   ```
-
-3. (First-time only) seed reference data:
-
-   ```bash
-   docker compose --env-file .env.prod exec backend pnpm seed
-   ```
-
-## Pulling release images
-
-Each tagged release publishes multi-arch (`linux/amd64` + `linux/arm64`) images to GitHub Container Registry. Pull the most recent release with:
+The `.env.prod.example` template lists every required and optional variable with comments. Copy it once:
 
 ```bash
-docker pull ghcr.io/ipsec-dev/article30/backend:latest
-docker pull ghcr.io/ipsec-dev/article30/frontend:latest
+cp .env.prod.example .env.prod
 ```
 
-To pin to a specific release, use the SemVer tag - exact, major.minor, or major:
+Required secrets to fill before first start:
+
+| Var                                        | Generate with                            |
+| ------------------------------------------ | ---------------------------------------- |
+| `DB_PASSWORD`                              | `openssl rand -base64 32`                |
+| `REDIS_PASSWORD`                           | `openssl rand -base64 32`                |
+| `SESSION_SECRET`                           | `openssl rand -base64 32` (>= 32 chars)  |
+| `AUDIT_HMAC_SECRET`                        | `openssl rand -base64 32` (>= 32 chars)  |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY`          | any random tokens (the bundled RustFS uses them) |
+| `SMTP_*`                                   | your provider's values, OR `SMTP_ENABLED=false` |
+| `CORS_ORIGIN`, `FRONTEND_URL`, `NEXT_PUBLIC_API_URL` | the public URL of your frontend |
+
+`DATABASE_URL` and `REDIS_URL` are computed by the compose file from `DB_USER` + `DB_PASSWORD` and `REDIS_PASSWORD`; you do not need to edit the placeholders in `.env.prod.example`.
+
+## Deploy from GHCR (canonical)
 
 ```bash
-docker pull ghcr.io/ipsec-dev/article30/backend:1.2.3   # exact patch
-docker pull ghcr.io/ipsec-dev/article30/backend:1.2     # latest patch of 1.2.x
-docker pull ghcr.io/ipsec-dev/article30/backend:1       # latest of 1.x.x
+docker compose --env-file .env.prod up -d
+docker compose --env-file .env.prod exec backend pnpm seed   # first run only
 ```
 
-See [Contributing - Releases](Contributing#releases) for how releases are produced.
+The first command pulls `ghcr.io/ipsec-dev/article30/backend:latest` and `.../frontend:latest`, starts Postgres / Redis / RustFS / backend / frontend, and applies any pending Prisma migrations on backend startup. The second command seeds reference data (GDPR recitals + articles in 5 languages, default RSS feeds, the default Organization row). The seed is idempotent - re-running it is safe but unnecessary; the prod backend CMD intentionally does not run it on every start.
+
+| Service     | URL                     |
+| ----------- | ----------------------- |
+| Frontend    | <http://localhost:3000> |
+| Backend API | <http://localhost:3001> |
+
+The first user to sign up automatically receives the `ADMIN` role.
+
+## Pinning and upgrading versions
+
+The base compose file references `ghcr.io/ipsec-dev/article30/{backend,frontend}:${ARTICLE30_VERSION:-latest}`. Set `ARTICLE30_VERSION` in `.env.prod` (or pass it inline) to pin a specific tag:
+
+```bash
+ARTICLE30_VERSION=1.2.3 docker compose --env-file .env.prod up -d
+```
+
+Tag patterns published by `release-publish.yml`:
+
+| Tag       | Meaning                          |
+| --------- | -------------------------------- |
+| `1.2.3`   | exact patch                      |
+| `1.2`     | latest patch of `1.2.x`          |
+| `1`       | latest of `1.x.x`                |
+| `latest`  | most recent published release    |
+
+To upgrade:
+
+```bash
+# Edit .env.prod and bump ARTICLE30_VERSION (or leave it at latest).
+docker compose --env-file .env.prod pull
+docker compose --env-file .env.prod up -d
+```
+
+Backend startup applies any new Prisma migrations automatically. Seed is **not** re-run; if a release ships new reference data, the release notes will call out a one-off `docker compose --env-file .env.prod exec backend pnpm seed` step.
+
+To roll back, set `ARTICLE30_VERSION` to the previous tag, `pull`, and `up -d`. Migrations do not auto-revert; verify the previous schema is forward-compatible before downgrading.
+
+## Build from source
+
+Build the prod images locally instead of pulling from GHCR. Useful for testing a local change against prod containers, deploying a fork, or running in an environment that cannot reach `ghcr.io`.
+
+```bash
+docker compose -f docker-compose.yml -f build/prod.compose.yml --env-file .env.prod up -d --build
+docker compose -f docker-compose.yml -f build/prod.compose.yml --env-file .env.prod exec backend pnpm seed   # first run only
+```
+
+The overlay tags the local builds as `article30-{backend,frontend}:local` so they don't shadow the GHCR `:latest` tag in your local image cache.
+
+## Hardening checklist
+
+The compose file alone is NOT a hardened production deployment. Before exposing the stack to untrusted networks, address:
+
+- **TLS / reverse proxy.** Front the stack with Caddy / nginx / Traefik terminating TLS. Forward only `:3000` (frontend) and `:3001` (backend) to the proxy; keep `:5432`, `:6379`, `:9000`, `:9001` bound to `127.0.0.1` (the compose file already does this).
+- **`NODE_ENV=production`** and **`COOKIE_SECURE=true`** in `.env.prod`. Both ship correct in `.env.prod.example`; do not flip them off in production.
+- **Secret rotation.** All `*_PASSWORD` / `*_SECRET` / `*_HMAC_SECRET` values are sensitive. Rotate on a schedule and after any suspected exposure.
+- **Backups.** The `pgdata` and `rustfsdata` Docker volumes hold the audit-log, register data, and uploaded documents. Snapshot them on a recurring schedule and store off-host.
+- **SMTP.** `SMTP_*` must point at a real outbound MTA before you can send invites / password resets. Set `SMTP_ENABLED=false` only if you accept that admins must issue resets via the CLI fallback.
 
 ## Recovering a forgotten password
 
@@ -68,6 +118,6 @@ pnpm --filter backend password:reset --email admin@example.com
 pnpm --filter backend password:reset --email admin@example.com --password "NewStrongPass12"
 ```
 
-Direct mode validates against the same password policy as the signup form (12–128 characters, at least two of: lowercase, uppercase, digit, symbol) and requires `DATABASE_URL` + `REDIS_URL` to reach the running stack.
+Direct mode validates against the same password policy as the signup form (12-128 characters, at least two of: lowercase, uppercase, digit, symbol) and requires `DATABASE_URL` + `REDIS_URL` to reach the running stack.
 
-**Resilience tip:** After initial bootstrap, invite a secondary admin from `/users` (Invite user → role: ADMIN) and store its credentials somewhere safe (password manager, sealed envelope). If the primary admin loses access, the secondary admin can reset them via `/users` without needing shell access to the server.
+**Resilience tip:** After initial bootstrap, invite a secondary admin from `/users` (Invite user, role: ADMIN) and store its credentials somewhere safe (password manager, sealed envelope). If the primary admin loses access, the secondary admin can reset them via `/users` without needing shell access to the server.
