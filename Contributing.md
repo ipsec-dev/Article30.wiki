@@ -60,6 +60,8 @@ Article30 ships SemVer-compliant releases driven by [release-please](https://git
 
 ### How a release happens
 
+Operators consume the published images via the canonical `docker compose --env-file .env.prod up -d` documented in [Production - Deploy from GHCR](Production#deploy-from-ghcr-canonical). The release pipeline:
+
 ```md
 conventional-commit PR
         │
