@@ -116,6 +116,14 @@ docker compose --env-file .env.prod --profile admin run --rm \
 
 **`ALLOW_SEED=1`.** The seed script refuses to run when `NODE_ENV=production` unless `ALLOW_SEED=1` is explicitly set. This is a deliberate two-key launch: prevents accidental re-seeding when an operator copies a command from a Slack thread or runs against the wrong stack. The seed is itself idempotent (upserts keyed on stable business identifiers, no destructive ops), so a deliberate re-run is safe; the guard exists to make "deliberate" the only path.
 
+**Reclaiming disk when you're not running admin scripts.** `backend-tools` carries the full devDeps + Prisma engines + `pnpm` so it can run any backend script - that's ~1.25 GB at rest. The image isn't part of the running stack (it's `profiles: [admin]`, only spawned by `compose run`), so removing it has zero impact on the live services. Docker will re-pull it the next time you invoke `compose run backend-tools`, and because the tag is pinned to `ARTICLE30_VERSION`, you'll get the exact build that matches your running schema.
+
+```bash
+docker image rm ghcr.io/ipsec-dev/article30/backend-tools:${ARTICLE30_VERSION:-latest}
+```
+
+Worth doing on disk-constrained hosts after the initial seed, or after a release where you've finished any one-off backfills. Skip it if you reset passwords frequently from the host - the re-pull is the only cost, but it's a few hundred MB over the wire each time.
+
 ## Hardening checklist
 
 The compose file alone is NOT a hardened production deployment. Before exposing the stack to untrusted networks, address:
