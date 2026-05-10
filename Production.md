@@ -132,6 +132,7 @@ The compose file alone is NOT a hardened production deployment. Before exposing 
 - **`NODE_ENV=production`** and **`COOKIE_SECURE=true`** in `.env.prod`. Both ship correct in `.env.prod.example`; do not flip them off in production.
 - **Secret rotation.** All `*_PASSWORD` / `*_SECRET` / `*_HMAC_SECRET` values are sensitive. Rotate on a schedule and after any suspected exposure.
 - **Backups.** The `pgdata` and `rustfsdata` Docker volumes hold the audit-log, register data, and uploaded documents. Snapshot them on a recurring schedule and store off-host.
+- **Object storage stays private.** RustFS's `:9000` (S3) port must remain bound to `127.0.0.1` (or unpublished entirely). The backend is the only client, and all document / attachment downloads stream through `/api/documents/:id/download` and `/api/follow-up/attachments/:id/download`. See [Storage](Storage) for the full model.
 - **SMTP.** `SMTP_*` must point at a real outbound MTA before you can send invites / password resets. Set `SMTP_ENABLED=false` only if you accept that admins must issue resets via the CLI fallback.
 
 ## Recovering a forgotten password

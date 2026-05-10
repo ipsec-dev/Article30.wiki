@@ -39,3 +39,7 @@ On top of Article 30 strictly, the model also captures:
 - **DPO validation workflow**
 - **Register reference number**
 - **Art. 30(4) "make available to the supervisory authority"**
+
+## Architecture
+
+- [Storage](Storage) - how document and attachment downloads flow through the backend, with the per-entity authorization model.
